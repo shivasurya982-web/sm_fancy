@@ -24,7 +24,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
 
   Future<void> _loadCategories() async {
     try {
-      final list = await CategoryService.fetchCategories();
+      final list = await CategoryService.fetchCategories(forceRefresh: true);
       if (mounted) setState(() { _categories = list; _isLoading = false; });
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
@@ -62,7 +62,7 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
                           final String name = cat['name'] ?? 'General';
                           final String? image = cat['image'];
                           return GestureDetector(
-                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CategoryProductsScreen(category: name))),
+                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => CategoryProductsScreen(category: name))).then((_) => _loadCategories()),
                             child: Container(
                                 height: isNarrow ? 150 : 180,
                                 decoration: AppTheme.premiumCard(radius: 24),

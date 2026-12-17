@@ -7,38 +7,53 @@ import 'api_service.dart';
 class ProductService {
   static List<ProductModel> _cachedAllProducts = [];
   static final Map<String, List<ProductModel>> _cachedByCategory = {};
+  static final Map<String, DateTime> _categoryFetchTimes = {};
   static DateTime? _lastFetchTime;
-  static const Duration _cacheDuration = Duration(minutes: 5);
+  static const Duration _cacheDuration = Duration(seconds: 30);
+
+  static void invalidateCache() {
+    _cachedAllProducts = [];
+    _cachedByCategory.clear();
+    _categoryFetchTimes.clear();
+    _lastFetchTime = null;
+  }
 
   static Future<List<ProductModel>> fetchProducts({String? search, String? category, String? excludeId, bool forceRefresh = false}) async {
     if (!forceRefresh && search == null && _cachedAllProducts.isNotEmpty && category == null && excludeId == null && _lastFetchTime != null && DateTime.now().difference(_lastFetchTime!) < _cacheDuration) {
       return _cachedAllProducts;
     }
-    if (!forceRefresh && category != null && excludeId == null && _cachedByCategory.containsKey(category)) {
+    final catTime = category != null ? _categoryFetchTimes[category] : null;
+    if (!forceRefresh && category != null && excludeId == null && _cachedByCategory.containsKey(category) && catTime != null && DateTime.now().difference(catTime) < _cacheDuration) {
       return _cachedByCategory[category]!;
     }
 
-    String query = '';
-    final params = <String>[];
+    final params = <String>['limit=200'];
     if (search != null && search.isNotEmpty) params.add('search=${Uri.encodeComponent(search)}');
     if (category != null && category.isNotEmpty) params.add('category=${Uri.encodeComponent(category)}');
     if (excludeId != null && excludeId.isNotEmpty) params.add('excludeId=$excludeId');
-    if (params.isNotEmpty) query = '?${params.join('&')}';
+    final query = '?${params.join('&')}';
 
     final response = await ApiService.get('/products$query');
     List<ProductModel> results = [];
     if (response is Map<String, dynamic>) {
       final products = response['products'] as List<dynamic>? ?? [];
-      results = products.map((json) => ProductModel.fromJson(json)).toList();
+      results = products
+          .map((json) => ProductModel.fromJson(json))
+          .where((p) => !p.isDeleted && p.isAvailable)
+          .toList();
     } else if (response is List) {
-      results = response.map((json) => ProductModel.fromJson(json)).toList();
+      results = response
+          .map((json) => ProductModel.fromJson(json))
+          .where((p) => !p.isDeleted && p.isAvailable)
+          .toList();
     }
 
     if (search == null && category == null && excludeId == null) { 
       _cachedAllProducts = results; 
       _lastFetchTime = DateTime.now(); 
     } else if (category != null && search == null && excludeId == null) { 
-      _cachedByCategory[category] = results; 
+      _cachedByCategory[category] = results;
+      _categoryFetchTimes[category] = DateTime.now();
     }
     return results;
   }
@@ -97,7 +112,7 @@ class ProductService {
     final streamedResponse = await request.send();
     final response = await http.Response.fromStream(streamedResponse);
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      _cachedAllProducts.clear();
+      invalidateCache();
       return ProductModel.fromJson(jsonDecode(response.body));
     }
     throw Exception(jsonDecode(response.body)['message'] ?? 'Failed to add product');
@@ -158,13 +173,13 @@ class ProductService {
     final streamedResponse = await request.send();
     final response = await http.Response.fromStream(streamedResponse);
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      _cachedAllProducts.clear();
+      invalidateCache();
       return ProductModel.fromJson(jsonDecode(response.body));
     }
     throw Exception(jsonDecode(response.body)['message'] ?? 'Failed to update product');
   }
 
-  static Future<void> deleteProduct(String id) async { await ApiService.delete('/products/$id'); _cachedAllProducts.clear(); }
+  static Future<void> deleteProduct(String id) async { await ApiService.delete('/products/$id'); invalidateCache(); }
   
   static Future<ProductModel> getProductById(String id) async {
     final response = await ApiService.get('/products/$id');

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:carousel_slider/carousel_slider.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -6,6 +7,7 @@ import '../models/product_model.dart';
 import '../services/product_service.dart';
 import '../services/settings_service.dart';
 import '../services/category_service.dart';
+import '../services/socket_service.dart';
 import '../config/theme.dart';
 import '../widgets/product_card.dart';
 import 'product_details_screen.dart';
@@ -18,14 +20,16 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _selectedCategory = 'All';
   List<ProductModel> _allProducts = [];
   List<ProductModel> _filteredProducts = [];
   List<dynamic> _banners = [];
   List<dynamic> _categories = [];
   bool _isLoading = false;
+  String? _loadError;
   String _sortBy = 'Newest';
+  StreamSubscription<void>? _syncSub;
   
   double _minPrice = 0;
   double _maxPrice = 100000;
@@ -37,35 +41,53 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _syncSub = SocketService.productsUpdatedStream.listen((_) {
+      _loadData(forceRefresh: true);
+    });
     _loadData(forceRefresh: true);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _loadData(forceRefresh: true);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _syncSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _loadData({bool forceRefresh = false}) async {
     if (mounted && (_allProducts.isEmpty || forceRefresh)) {
-        setState(() => _isLoading = true);
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
     }
     try {
       await Future.wait([
         _loadProducts(forceRefresh), 
         _loadSettings(forceRefresh: forceRefresh),
-        _loadCategories()
+        _loadCategories(forceRefresh: forceRefresh),
       ]);
       _applyFilterAndSort();
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loadError = e.toString());
+      }
+    }
     if (mounted) setState(() => _isLoading = false);
   }
 
   Future<void> _loadProducts(bool forceRefresh) async {
-    try {
-      final list = await ProductService.fetchProducts(forceRefresh: forceRefresh);
-      if (mounted) setState(() => _allProducts = list);
-    } catch (_) {}
+    final list = await ProductService.fetchProducts(forceRefresh: forceRefresh);
+    if (mounted) setState(() => _allProducts = list);
   }
 
   Future<void> _loadSettings({bool forceRefresh = false}) async {
@@ -103,9 +125,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _loadCategories() async {
-    final list = await CategoryService.fetchCategories();
-    if (mounted) setState(() => _categories = list);
+  Future<void> _loadCategories({bool forceRefresh = false}) async {
+    try {
+      final list = await CategoryService.fetchCategories(forceRefresh: forceRefresh);
+      if (mounted) setState(() => _categories = list);
+    } catch (_) {}
   }
 
   void _applyFilterAndSort() {
@@ -267,7 +291,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     if (_searchController.text.isEmpty) ...[
                       GestureDetector(
-                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CategoriesScreen())),
+                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CategoriesScreen())).then((_) => _loadData(forceRefresh: true)),
                         child: const Text('VIEW ALL', style: TextStyle(color: AppTheme.brushedPlatinum, fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: 1)),
                       ),
                       const SizedBox(width: 12),
@@ -480,17 +504,32 @@ class _HomeScreenState extends State<HomeScreen> {
                   : _filteredProducts.isEmpty
                   ? SliverFillRemaining(
                       child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Text('NO ITEMS FOUND', style: TextStyle(color: AppTheme.coolGrey, fontWeight: FontWeight.w900, letterSpacing: 2)),
-                            const SizedBox(height: 16),
-                            TextButton.icon(
-                              onPressed: () => _loadData(forceRefresh: true),
-                              icon: const Icon(Icons.refresh_rounded, color: AppTheme.brushedPlatinum, size: 18),
-                              label: const Text('RELOAD LIVE DATA', style: TextStyle(color: AppTheme.brushedPlatinum, fontWeight: FontWeight.w900, fontSize: 11, letterSpacing: 1)),
-                            ),
-                          ],
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(
+                                _loadError != null ? 'CONNECTION UNAVAILABLE' : 'NO ITEMS FOUND',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: AppTheme.coolGrey, fontWeight: FontWeight.w900, letterSpacing: 2),
+                              ),
+                              if (_loadError != null) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  _loadError!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: AppTheme.darkSilver, fontSize: 12),
+                                ),
+                              ],
+                              const SizedBox(height: 16),
+                              TextButton.icon(
+                                onPressed: () => _loadData(forceRefresh: true),
+                                icon: const Icon(Icons.refresh_rounded, color: AppTheme.brushedPlatinum, size: 18),
+                                label: const Text('RELOAD LIVE DATA', style: TextStyle(color: AppTheme.brushedPlatinum, fontWeight: FontWeight.w900, fontSize: 11, letterSpacing: 1)),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     )
@@ -513,7 +552,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 onTap: () => Navigator.push(
                                   context,
                                   MaterialPageRoute(builder: (_) => ProductDetailsScreen(product: _filteredProducts[idx])),
-                                ),
+                                ).then((_) => _loadData(forceRefresh: true)),
                               ).animate().fadeIn(duration: 400.ms, delay: (idx % 4 * 100).ms).scale(begin: const Offset(0.95, 0.95), curve: Curves.easeOut);
                             },
                             childCount: _filteredProducts.length,

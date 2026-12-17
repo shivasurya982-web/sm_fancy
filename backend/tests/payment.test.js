@@ -1,3 +1,4 @@
+require('dotenv').config();
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
@@ -8,7 +9,7 @@ process.env.PAYMENT_SERVER_URL = 'http://localhost:9999';
 
 const Order = require('../models/Order');
 const Product = require('../models/Product');
-const { verifyHMACSignature, processPaymentUpdate } = require('../routes/payments');
+const { verifyHMACSignature, processPaymentUpdate, createRazorpayOrderHandler, verifyRazorpayPaymentHandler } = require('../routes/payments');
 
 describe('Payment Integration Tests', () => {
   before(async () => {
@@ -240,5 +241,80 @@ describe('Payment Integration Tests', () => {
 
     assert.notEqual(order1._id.toString(), order2._id.toString());
     assert.equal(order2.paymentStatus, 'Pending');
+  });
+
+  describe('Razorpay Standard Checkout Tests', () => {
+    test('6. Signature verification succeeds with valid HMAC-SHA256 signature', async () => {
+      const razorpayOrderId = 'order_test_12345';
+      const razorpayPaymentId = 'pay_test_67890';
+      const secret = process.env.RAZORPAY_KEY_SECRET || 'wkEVQnaVOAmPM57RQTH2Ry0m';
+
+      const expectedSignature = crypto
+        .createHmac('sha256', secret)
+        .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+        .digest('hex');
+
+      let jsonResult;
+      let statusCode = 200;
+      const req = {
+        body: {
+          razorpay_order_id: razorpayOrderId,
+          razorpay_payment_id: razorpayPaymentId,
+          razorpay_signature: expectedSignature,
+        },
+        app: null,
+      };
+      const res = {
+        status: (code) => { statusCode = code; return res; },
+        json: (data) => { jsonResult = data; return res; }
+      };
+
+      await verifyRazorpayPaymentHandler(req, res);
+      assert.equal(statusCode, 200);
+      assert.equal(jsonResult.success, true);
+      assert.equal(jsonResult.message, 'Payment verified successfully');
+    });
+
+    test('7. Signature verification fails with mismatched signature (HTTP 400)', async () => {
+      const req = {
+        body: {
+          razorpay_order_id: 'order_test_12345',
+          razorpay_payment_id: 'pay_test_67890',
+          razorpay_signature: 'invalid_signature_hex_value',
+        },
+        app: null,
+      };
+      let jsonResult;
+      let statusCode = 200;
+      const res = {
+        status: (code) => { statusCode = code; return res; },
+        json: (data) => { jsonResult = data; return res; }
+      };
+
+      await verifyRazorpayPaymentHandler(req, res);
+      assert.equal(statusCode, 400);
+      assert.equal(jsonResult.success, false);
+      assert.equal(jsonResult.message, 'Invalid payment signature. Payment verification failed.');
+    });
+
+    test('8. Create Order rejects amount less than 100 paise (HTTP 400)', async () => {
+      const req = {
+        body: {
+          amount: 50, // 50 paise is < 100 paise
+          currency: 'INR',
+        },
+      };
+      let jsonResult;
+      let statusCode = 200;
+      const res = {
+        status: (code) => { statusCode = code; return res; },
+        json: (data) => { jsonResult = data; return res; }
+      };
+
+      await createRazorpayOrderHandler(req, res);
+      assert.equal(statusCode, 400);
+      assert.equal(jsonResult.success, false);
+      assert.match(jsonResult.message, /100 paise/);
+    });
   });
 });

@@ -18,6 +18,7 @@ class CategoryProductsScreen extends StatefulWidget {
 class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
   List<ProductModel> _products = [];
   bool _isLoading = false;
+  String? _loadError;
 
   @override
   void initState() {
@@ -26,11 +27,15 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
   }
 
   Future<void> _loadProducts() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
-      final list = await ProductService.fetchProducts(category: widget.category);
+      final list = await ProductService.fetchProducts(category: widget.category, forceRefresh: true);
       if (mounted) setState(() => _products = list);
-    } catch (_) {
+    } catch (e) {
+      if (mounted) setState(() => _loadError = e.toString());
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -79,36 +84,55 @@ class _CategoryProductsScreenState extends State<CategoryProductsScreen> {
             ),
 
             Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: AppTheme.brushedPlatinum))
-                  : _products.isEmpty
-                      ? _buildEmptyState()
-                      : Builder(
-                          builder: (context) {
-                            final double gridWidth = MediaQuery.of(context).size.width;
-                            final int crossAxisCount = gridWidth > 600 ? 3 : 2;
-                            final double aspectRatio = gridWidth < 360 ? 0.55 : (gridWidth < 400 ? 0.60 : 0.64);
-                            return GridView.builder(
-                              padding: EdgeInsets.symmetric(horizontal: isNarrow ? 16 : 24, vertical: 0),
-                              itemCount: _products.length,
-                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: crossAxisCount,
-                                childAspectRatio: aspectRatio,
-                                crossAxisSpacing: isNarrow ? 12 : 16,
-                                mainAxisSpacing: isNarrow ? 12 : 16,
-                              ),
-                              itemBuilder: (ctx, idx) {
-                                return ProductCard(
-                                  product: _products[idx],
-                                  onTap: () => Navigator.push(
-                                    context,
-                                    MaterialPageRoute(builder: (_) => ProductDetailsScreen(product: _products[idx])),
+              child: RefreshIndicator(
+                onRefresh: _loadProducts,
+                color: AppTheme.brushedPlatinum,
+                backgroundColor: AppTheme.matteBlack,
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator(color: AppTheme.brushedPlatinum))
+                    : _products.isEmpty
+                        ? ListView(
+                            children: [
+                              const SizedBox(height: 80),
+                              _buildEmptyState(),
+                              if (_loadError != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 12),
+                                  child: TextButton.icon(
+                                    onPressed: _loadProducts,
+                                    icon: const Icon(Icons.refresh_rounded, color: AppTheme.brushedPlatinum, size: 18),
+                                    label: const Text('RETRY', style: TextStyle(color: AppTheme.brushedPlatinum)),
                                   ),
-                                ).animate().fadeIn(delay: (idx % 10 * 50).ms).scale(begin: const Offset(0.95, 0.95), curve: Curves.easeOut);
-                              },
-                            );
-                          },
-                        ),
+                                ),
+                            ],
+                          )
+                        : Builder(
+                            builder: (context) {
+                              final double gridWidth = MediaQuery.of(context).size.width;
+                              final int crossAxisCount = gridWidth > 600 ? 3 : 2;
+                              final double aspectRatio = gridWidth < 360 ? 0.55 : (gridWidth < 400 ? 0.60 : 0.64);
+                              return GridView.builder(
+                                padding: EdgeInsets.symmetric(horizontal: isNarrow ? 16 : 24, vertical: 0),
+                                itemCount: _products.length,
+                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: crossAxisCount,
+                                  childAspectRatio: aspectRatio,
+                                  crossAxisSpacing: isNarrow ? 12 : 16,
+                                  mainAxisSpacing: isNarrow ? 12 : 16,
+                                ),
+                                itemBuilder: (ctx, idx) {
+                                  return ProductCard(
+                                    product: _products[idx],
+                                    onTap: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(builder: (_) => ProductDetailsScreen(product: _products[idx])),
+                                    ).then((_) => _loadProducts()),
+                                  ).animate().fadeIn(delay: (idx % 10 * 50).ms).scale(begin: const Offset(0.95, 0.95), curve: Curves.easeOut);
+                                },
+                              );
+                            },
+                          ),
+              ),
             ),
             const SizedBox(height: 32),
           ],

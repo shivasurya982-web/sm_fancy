@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const dns = require('dns');
 const cors = require('cors');
 const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 
 // ─── DNS FIX FOR MONGODB ATLAS ──────────────────────────────────────────────
 try {
@@ -31,8 +32,32 @@ if (!MONGODB_URI) {
 }
 
 // ─── Middleware ───────────────────────────────────────────────────────────────
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow non-browser / Flutter native mobile requests without Origin header, or when no allowlist is set
+    if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Origin not allowed by CORS'));
+  },
+  credentials: true,
+};
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many authentication attempts. Please try again later.' },
+});
+
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(cors({ origin: '*' }));
+app.use(cors(corsOptions));
 app.use(express.json({
   limit: '10mb',
   verify: (req, res, buf) => {
@@ -81,8 +106,20 @@ const complaintsRouter = require('./routes/complaints');
 const categoryRoutes = require('./routes/categoryRoutes');
 const returnsRouter = require('./routes/returns');
 const addressRouter = require('./routes/addresses');
+const siteContentRouter = require('./routes/siteContent');
+const path = require('path');
+const { createRazorpayOrderHandler, verifyRazorpayPaymentHandler } = require('./routes/payments');
+const { optionalAuth } = require('./middleware/auth');
 
 // ─── API Registration ───────────────────────────────────────────────────────
+app.use(express.static(path.join(__dirname, 'public')));
+
+app.post('/api/create-order', optionalAuth, createRazorpayOrderHandler);
+app.post('/api/verify-payment', optionalAuth, verifyRazorpayPaymentHandler);
+app.get('/checkout', (req, res) => res.sendFile(path.join(__dirname, 'public', 'checkout.html')));
+
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
 app.use('/api/auth', authRouter);
 app.use('/api/products', productsRouter);
 app.use('/api/cart', cartRouter);
@@ -101,6 +138,7 @@ app.use('/api/complaints', complaintsRouter);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/returns', returnsRouter);
 app.use('/api/addresses', addressRouter);
+app.use('/api/site-content', siteContentRouter);
 
 app.get('/api/health', (req, res) => res.json({ status: 'OK', db: isDBConnected }));
 

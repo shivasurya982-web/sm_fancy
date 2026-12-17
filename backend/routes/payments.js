@@ -8,7 +8,7 @@ const Product = require('../models/Product');
 const Coupon = require('../models/Coupon');
 const AppSettings = require('../models/AppSettings');
 const User = require('../models/User');
-const { verifyToken } = require('../middleware/auth');
+const { verifyToken, optionalAuth } = require('../middleware/auth');
 const { createNotification } = require('./notifications');
 const { recordOrderSale } = require('../services/analyticsService');
 
@@ -617,6 +617,7 @@ function startPendingPaymentRetryJob(app = null) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
 // RAZORPAY PAYMENT INTEGRATION ENDPOINTS
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -636,83 +637,121 @@ router.get('/razorpay/config', (req, res) => {
 });
 
 /**
- * Create Razorpay Order
- * POST /api/payments/razorpay/create-order
+ * STEP 1: Create Razorpay Order
+ * POST /api/create-order or /api/payments/razorpay/create-order or /api/payments/create-order
  */
-router.post('/razorpay/create-order', verifyToken, async (req, res) => {
+const createRazorpayOrderHandler = async (req, res) => {
   try {
-    const { items, address, couponCode, shipping = 0, tax = 0 } = req.body;
+    let amountInPaise;
+    let order = null;
+    let currency = (req.body.currency || 'INR').toUpperCase();
+    let receipt = req.body.receipt;
 
-    if (!items || items.length === 0) {
-      return res.status(400).json({ message: 'No items in cart' });
-    }
-
-    // 1. Calculate & validate subtotal
-    let calculatedSubtotal = 0;
-    for (const item of items) {
-      const product = await Product.findById(item.product);
-      if (!product) return res.status(404).json({ message: `Product ${item.name} not found` });
-      if (product.stock < item.quantity) {
-        return res.status(400).json({ message: `Insufficient stock for ${product.name}` });
+    // Direct amount payload support (e.g. { amount: 5000, currency: 'INR' })
+    if (req.body.amount !== undefined && req.body.amount !== null) {
+      const rawAmount = Number(req.body.amount);
+      if (isNaN(rawAmount)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid amount provided',
+        });
       }
-      calculatedSubtotal += product.price * item.quantity;
-    }
+      amountInPaise = Math.round(rawAmount);
 
-    let couponDiscount = 0;
-    if (couponCode) {
-      const coupon = await Coupon.findOne({ code: couponCode.toUpperCase(), isActive: true });
-      if (coupon) {
-        couponDiscount = (coupon.discountType === 'percentage')
-          ? Math.min(Math.round((calculatedSubtotal * coupon.discountValue) / 100), coupon.maxDiscountAmount || calculatedSubtotal)
-          : coupon.discountValue;
+      // Validate minimum amount (>= 100 paise)
+      if (amountInPaise < 100) {
+        return res.status(400).json({
+          success: false,
+          message: 'Minimum order amount must be at least 100 paise (₹1.00).',
+        });
       }
-    }
+    } else if (req.body.items && req.body.items.length > 0) {
+      // Cart items payload support
+      const { items, address, couponCode, shipping = 0, tax = 0 } = req.body;
+      let calculatedSubtotal = 0;
 
-    const total = calculatedSubtotal + shipping + tax - couponDiscount;
-    if (total <= 0) return res.status(400).json({ message: 'Invalid total amount' });
+      for (const item of items) {
+        if (item.product) {
+          const product = await Product.findById(item.product);
+          if (!product) return res.status(404).json({ success: false, message: `Product ${item.name || item.product} not found` });
+          if (product.stock < item.quantity) {
+            return res.status(400).json({ success: false, message: `Insufficient stock for ${product.name}` });
+          }
+          calculatedSubtotal += product.price * item.quantity;
+        } else if (item.price) {
+          calculatedSubtotal += Number(item.price) * (item.quantity || 1);
+        }
+      }
 
-    const amountInPaise = Math.round(total * 100);
+      let couponDiscount = 0;
+      if (couponCode) {
+        const coupon = await Coupon.findOne({ code: couponCode.toUpperCase(), isActive: true });
+        if (coupon) {
+          couponDiscount = (coupon.discountType === 'percentage')
+            ? Math.min(Math.round((calculatedSubtotal * coupon.discountValue) / 100), coupon.maxDiscountAmount || calculatedSubtotal)
+            : coupon.discountValue;
+        }
+      }
 
-    // 2. Initialize Order in DB
-    const orderNumber = await Order.generateUniqueOrderNumber();
-    const order = new Order({
-      userId: req.userId || req.body.userId,
-      orderNumber,
-      items,
-      address,
-      paymentMethod: 'Razorpay',
-      paymentStatus: 'Pending',
-      subtotal: calculatedSubtotal,
-      shipping,
-      tax,
-      couponCode,
-      couponDiscount,
-      total,
-      amountToPay: total,
-      status: 'Placed',
-      timeline: [
-        { status: 'Placed', message: 'Order created via Razorpay', isCompleted: true },
-        { status: 'Pending Verification', message: 'Awaiting Razorpay payment confirmation...', isCompleted: false },
-      ],
-    });
+      const total = calculatedSubtotal + shipping + tax - couponDiscount;
+      amountInPaise = Math.round(total * 100);
 
-    try {
-      await order.save();
-    } catch (saveErr) {
-      if (saveErr.code === 11000) {
-        order.orderNumber = `FW-${Date.now().toString().slice(-6)}`;
+      if (amountInPaise < 100) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid total amount. Minimum order amount must be at least 100 paise.',
+        });
+      }
+
+      // Initialize DB Order
+      const orderNumber = await Order.generateUniqueOrderNumber();
+      order = new Order({
+        userId: req.userId || req.body.userId,
+        orderNumber,
+        items,
+        address,
+        paymentMethod: 'Razorpay',
+        paymentStatus: 'Pending',
+        subtotal: calculatedSubtotal,
+        shipping,
+        tax,
+        couponCode,
+        couponDiscount,
+        total,
+        amountToPay: total,
+        status: 'Placed',
+        timeline: [
+          { status: 'Placed', message: 'Order created via Razorpay', isCompleted: true },
+          { status: 'Pending Verification', message: 'Awaiting Razorpay payment confirmation...', isCompleted: false },
+        ],
+      });
+
+      try {
         await order.save();
-      } else {
-        throw saveErr;
+      } catch (saveErr) {
+        if (saveErr.code === 11000) {
+          order.orderNumber = `FW-${Date.now().toString().slice(-6)}`;
+          await order.save();
+        } else {
+          throw saveErr;
+        }
       }
+
+      receipt = receipt || order._id.toString();
+    } else {
+      return res.status(400).json({
+        success: false,
+        message: 'Request body must contain either an "amount" (in paise, >= 100) or cart "items".',
+      });
     }
 
-    // 3. Initialize Razorpay SDK Order
+    // Initialize Razorpay SDK Order
     const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
     const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
 
     if (!keyId || !keySecret) {
       return res.status(500).json({
+        success: false,
         message: 'Razorpay credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are missing on backend .env configuration.',
       });
     }
@@ -724,84 +763,84 @@ router.post('/razorpay/create-order', verifyToken, async (req, res) => {
 
     const options = {
       amount: amountInPaise,
-      currency: 'INR',
-      receipt: order._id.toString(),
-      notes: {
-        orderNumber: order.orderNumber,
-        userId: req.userId ? req.userId.toString() : '',
-      },
+      currency,
+      receipt: receipt || `rcpt_${Date.now()}`,
+      notes: req.body.notes || (order ? { orderNumber: order.orderNumber, userId: req.userId ? req.userId.toString() : '' } : {}),
     };
 
-    const razorpayOrder = await razorpay.orders.create(options);
-
-    order.razorpayOrderId = razorpayOrder.id;
-    await order.save();
-
-    console.log(`[RAZORPAY ORDER CREATED] DB Order: ${order._id}, Razorpay Order ID: ${razorpayOrder.id}, Amount: ₹${total} (${amountInPaise} paise)`);
-
-    return res.json({
-      success: true,
-      orderId: order._id.toString(),
-      orderNumber: order.orderNumber,
-      razorpayOrderId: razorpayOrder.id,
-      keyId: keyId,
-      amount: total,
-      amountInPaise: amountInPaise,
-      currency: 'INR',
-    });
-  } catch (err) {
-    console.error('[RAZORPAY CREATE ORDER ERROR]', err);
-    let errorMsg = err.error?.description || err.message || (typeof err === 'object' ? JSON.stringify(err) : String(err));
-    if (err.statusCode === 401 || errorMsg.includes('Authentication failed')) {
-      errorMsg = 'Authentication failed. Please verify your RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in backend .env against your active keys on Razorpay Dashboard.';
-    }
-    return res.status(500).json({
-      message: 'Failed to create Razorpay order: ' + errorMsg,
-    });
-  }
-});
-
-/**
- * Verify Razorpay Payment Signature
- * POST /api/payments/razorpay/verify
- */
-router.post('/razorpay/verify', verifyToken, async (req, res) => {
-  try {
-    const { orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
-
-    if (!orderId || !razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
-      return res.status(400).json({ message: 'Missing required Razorpay verification parameters' });
-    }
-
-    const order = await Order.findOne({
-      $or: [
-        { _id: mongoose.Types.ObjectId.isValid(orderId) ? orderId : null },
-        { razorpayOrderId: razorpayOrderId },
-        { orderNumber: orderId },
-      ].filter(q => Object.values(q)[0] !== null),
-    });
-
-    if (!order) {
-      return res.status(404).json({ message: 'Order not found' });
-    }
-
-    // Idempotency: If already processed out of Pending
-    if (order.paymentStatus !== 'Pending') {
-      return res.json({
-        success: true,
-        message: 'Order payment already processed',
-        paymentStatus: order.paymentStatus,
-        orderStatus: order.status,
-        orderNumber: order.orderNumber,
+    let razorpayOrder;
+    try {
+      razorpayOrder = await razorpay.orders.create(options);
+    } catch (rzpErr) {
+      console.error('[RAZORPAY API ERROR]', rzpErr);
+      const isAuthErr = rzpErr.statusCode === 401 || (rzpErr.error && rzpErr.error.code === 'BAD_REQUEST_ERROR' && rzpErr.error.description?.includes('Authentication'));
+      const statusCode = isAuthErr ? 401 : (rzpErr.statusCode || 500);
+      const desc = rzpErr.error?.description || rzpErr.message || 'Razorpay order creation failed';
+      return res.status(statusCode).json({
+        success: false,
+        message: 'Failed to create order on Razorpay: ' + desc,
+        error: desc,
       });
     }
 
-    // Verify HMAC-SHA256 signature
-    const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
-    if (!keySecret) {
-      return res.status(500).json({ message: 'RAZORPAY_KEY_SECRET missing on backend server' });
+    if (order) {
+      order.razorpayOrderId = razorpayOrder.id;
+      await order.save();
     }
 
+    console.log(`[RAZORPAY ORDER CREATED] Razorpay Order ID: ${razorpayOrder.id}, Amount: ${razorpayOrder.amount} paise`);
+
+    return res.json({
+      success: true,
+      order_id: razorpayOrder.id,
+      razorpayOrderId: razorpayOrder.id,
+      orderId: order ? order._id.toString() : razorpayOrder.id,
+      orderNumber: order ? order.orderNumber : null,
+      keyId: keyId,
+      amount: razorpayOrder.amount,
+      currency: razorpayOrder.currency,
+      amountInPaise: razorpayOrder.amount,
+      receipt: razorpayOrder.receipt,
+    });
+  } catch (err) {
+    console.error('[RAZORPAY CREATE ORDER ERROR]', err);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to create Razorpay order: ' + err.message,
+    });
+  }
+};
+
+router.post('/razorpay/create-order', optionalAuth, createRazorpayOrderHandler);
+router.post('/create-order', optionalAuth, createRazorpayOrderHandler);
+
+/**
+ * STEP 3: Verify Razorpay Payment Signature
+ * POST /api/verify-payment or /api/payments/razorpay/verify or /api/payments/verify-payment
+ */
+const verifyRazorpayPaymentHandler = async (req, res) => {
+  try {
+    const razorpayOrderId = req.body.razorpay_order_id || req.body.razorpayOrderId;
+    const razorpayPaymentId = req.body.razorpay_payment_id || req.body.razorpayPaymentId;
+    const razorpaySignature = req.body.razorpay_signature || req.body.razorpaySignature;
+    const dbOrderId = req.body.orderId || req.body.dbOrderId;
+
+    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      return res.status(400).json({
+        success: false,
+        message: 'Missing required parameters. razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.',
+      });
+    }
+
+    const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+    if (!keySecret) {
+      return res.status(500).json({
+        success: false,
+        message: 'RAZORPAY_KEY_SECRET missing on backend server',
+      });
+    }
+
+    // Verify HMAC-SHA256 signature algorithm: HMAC-SHA256(order_id + "|" + payment_id, KEY_SECRET)
     const text = `${razorpayOrderId}|${razorpayPaymentId}`;
     const expectedSignature = crypto
       .createHmac('sha256', keySecret)
@@ -817,53 +856,83 @@ router.post('/razorpay/verify', verifyToken, async (req, res) => {
     }
 
     if (!isSignatureValid) {
-      console.warn(`[RAZORPAY SIGNATURE MISMATCH] Order ${order._id}: expected ${expectedSignature}, received ${razorpaySignature}`);
-      order.paymentStatus = 'Failed';
-      order.timeline.push({
-        status: 'Failed',
-        message: 'Razorpay payment signature verification failed',
-        isCompleted: false,
-      });
-      await order.save();
+      console.warn(`[RAZORPAY SIGNATURE MISMATCH] Expected: ${expectedSignature}, Received: ${razorpaySignature}`);
+
+      const queryList = [];
+      if (dbOrderId && mongoose.Types.ObjectId.isValid(dbOrderId)) queryList.push({ _id: dbOrderId });
+      if (razorpayOrderId) queryList.push({ razorpayOrderId: razorpayOrderId });
+
+      if (queryList.length > 0) {
+        const order = await Order.findOne({ $or: queryList });
+        if (order && order.paymentStatus === 'Pending') {
+          order.paymentStatus = 'Failed';
+          order.timeline.push({
+            status: 'Failed',
+            message: 'Razorpay payment signature verification failed',
+            isCompleted: false,
+          });
+          await order.save();
+        }
+      }
+
       return res.status(400).json({
         success: false,
         message: 'Invalid payment signature. Payment verification failed.',
       });
     }
 
-    // Signature is valid! Mark order as PAID
-    order.paymentStatus = 'Paid';
-    order.status = 'Confirmed';
-    order.razorpayOrderId = razorpayOrderId;
-    order.razorpayPaymentId = razorpayPaymentId;
-    order.razorpaySignature = razorpaySignature;
-    order.paymentDetails = { razorpayOrderId, razorpayPaymentId, razorpaySignature };
-    order.timeline.push({
-      status: 'Confirmed',
-      message: 'Razorpay payment verified successfully',
-      isCompleted: true,
-    });
+    // Signature matches!
+    const queryList = [];
+    if (dbOrderId && mongoose.Types.ObjectId.isValid(dbOrderId)) queryList.push({ _id: dbOrderId });
+    if (razorpayOrderId) queryList.push({ razorpayOrderId: razorpayOrderId });
 
-    await order.save();
+    let order = null;
+    if (queryList.length > 0) {
+      order = await Order.findOne({ $or: queryList });
 
-    // Deduct stock, award loyalty points, record sales, send notification
-    await handlePostPayment(req.app, order);
+      if (order && order.paymentStatus === 'Pending') {
+        order.paymentStatus = 'Paid';
+        order.status = 'Confirmed';
+        order.razorpayOrderId = razorpayOrderId;
+        order.razorpayPaymentId = razorpayPaymentId;
+        order.razorpaySignature = razorpaySignature;
+        order.paymentDetails = { razorpayOrderId, razorpayPaymentId, razorpaySignature };
+        order.timeline.push({
+          status: 'Confirmed',
+          message: 'Razorpay payment verified successfully',
+          isCompleted: true,
+        });
 
-    console.log(`[RAZORPAY PAYMENT VERIFIED] Order #${order.orderNumber} successfully paid! Payment ID: ${razorpayPaymentId}`);
+        await order.save();
+        await handlePostPayment(req.app, order);
+      }
+    }
+
+    console.log(`[RAZORPAY VERIFIED SUCCESS] Order ID: ${razorpayOrderId}, Payment ID: ${razorpayPaymentId}`);
 
     return res.json({
       success: true,
       message: 'Payment verified successfully',
+      razorpay_order_id: razorpayOrderId,
+      razorpay_payment_id: razorpayPaymentId,
+      order_id: razorpayOrderId,
+      payment_id: razorpayPaymentId,
       paymentStatus: 'Paid',
-      orderStatus: 'Confirmed',
-      orderId: order._id.toString(),
-      orderNumber: order.orderNumber,
+      orderStatus: order ? order.status : 'Confirmed',
+      orderNumber: order ? order.orderNumber : null,
     });
   } catch (err) {
     console.error('[RAZORPAY VERIFY ERROR]', err);
-    return res.status(500).json({ message: 'Verification error: ' + err.message });
+    return res.status(500).json({
+      success: false,
+      message: 'Verification error: ' + err.message,
+    });
   }
-});
+};
+
+router.post('/razorpay/verify', optionalAuth, verifyRazorpayPaymentHandler);
+router.post('/verify-payment', optionalAuth, verifyRazorpayPaymentHandler);
+router.post('/verify', optionalAuth, verifyRazorpayPaymentHandler);
 
 /**
  * Razorpay Webhook Endpoint
@@ -920,3 +989,5 @@ module.exports.verifyHMACSignature = verifyHMACSignature;
 module.exports.processPaymentUpdate = processPaymentUpdate;
 module.exports.runPendingOrderRetryJob = runPendingOrderRetryJob;
 module.exports.startPendingPaymentRetryJob = startPendingPaymentRetryJob;
+module.exports.createRazorpayOrderHandler = createRazorpayOrderHandler;
+module.exports.verifyRazorpayPaymentHandler = verifyRazorpayPaymentHandler;

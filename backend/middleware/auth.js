@@ -2,7 +2,6 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'fancyworld_secret';
-console.log('MIDDLEWARE SECRET:', JWT_SECRET);
 const verifyToken = async (req, res, next) => {
   const header = req.headers['authorization'];
   if (!header) return res.status(401).json({ message: 'No token provided' });

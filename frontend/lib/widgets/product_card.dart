@@ -60,7 +60,7 @@ class _ProductCardState extends State<ProductCard> with SingleTickerProviderStat
                     ),
                   ),
                   
-                  if (product.stock <= 0)
+                  if (!product.isPurchaseable)
                     Positioned.fill(
                       child: Container(
                         margin: const EdgeInsets.all(6.0),
@@ -140,7 +140,7 @@ class _ProductCardState extends State<ProductCard> with SingleTickerProviderStat
                     children: [
                       Expanded(
                         child: Text(
-                          '₹${product.price.toStringAsFixed(0)}',
+                          '₹${product.effectivePrice.toStringAsFixed(0)}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -154,6 +154,10 @@ class _ProductCardState extends State<ProductCard> with SingleTickerProviderStat
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () async {
+                          if (!product.isPurchaseable) {
+                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Item is currently unavailable'), duration: Duration(seconds: 1)));
+                            return;
+                          }
                           if (_isAdding) return;
                           _animController.forward().then((_) => _animController.reverse());
                           setState(() => _isAdding = true);

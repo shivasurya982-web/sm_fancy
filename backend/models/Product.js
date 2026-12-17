@@ -11,24 +11,31 @@ const productSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
     description: { type: String, required: true },
-    price: { type: Number, required: true },
-    discount: { type: Number, default: 0 },
-    discountedPrice: { type: Number },
+    price: { type: Number, required: true, min: 0 },
+    discount: { type: Number, default: 0, min: 0, max: 100 },
+    discountedPrice: { type: Number, min: 0 },
 
     category: {
       type: String,
       required: true,
+      trim: true,
     },
     brand: { type: String, default: '' },
     tags: [{ type: String }],
+    label: { type: String, default: '', trim: true },
 
     // Images
     imageUrl: { type: String, default: '' },
     images: [{ type: String }],
+    imageAltTexts: [{ type: String }],
     video: { type: String },
 
-    // Stock & Variants
-    stock: { type: Number, default: 100 },
+    // Stock & Availability
+    stock: { type: Number, default: 100, min: 0 },
+    isAvailable: { type: Boolean, default: true },
+    isDeleted: { type: Boolean, default: false },
+    deletedAt: { type: Date, default: null },
+    showPriceOnWebsite: { type: Boolean, default: true },
     variants: [variantSchema],
 
     // Jewelry Specific Details
@@ -53,23 +60,43 @@ const productSchema = new mongoose.Schema(
     isFlashSale: { type: Boolean, default: false },
     flashSaleEndsAt: { type: Date },
 
-    // Cloudinary public IDs for deletion
+    // Cloudinary public IDs for safe orphan cleanup
     imagePublicIds: [{ type: String }],
   },
   { timestamps: true }
 );
 
-// Auto-calculate discounted price
+// Auto-reconcile discount % and discountedPrice consistently on both create & update
 productSchema.pre('save', function (next) {
-  if (this.discount > 0) {
-    this.discountedPrice = Math.round(this.price * (1 - this.discount / 100));
+  const basePrice = Number(this.price) || 0;
+  const hasExplicitDiscountPrice =
+    this.discountedPrice != null &&
+    basePrice > 0 &&
+    this.discountedPrice >= 0 &&
+    this.discountedPrice < basePrice;
+
+  if (
+    hasExplicitDiscountPrice &&
+    (!this.discount || this.discount === 0 || (this.isModified('discountedPrice') && !this.isModified('discount')))
+  ) {
+    this.discount = Math.round(((basePrice - this.discountedPrice) / basePrice) * 100);
+  } else if (this.discount > 0 && basePrice > 0) {
+    this.discountedPrice = Math.round(basePrice * (1 - this.discount / 100));
   } else {
-    this.discountedPrice = this.price;
+    this.discountedPrice = basePrice;
+    if (this.discount < 0) this.discount = 0;
   }
+
+  // Keep primary imageUrl aligned with images[0] if unset
+  if ((!this.imageUrl || !this.imageUrl.trim()) && Array.isArray(this.images) && this.images.length > 0) {
+    this.imageUrl = this.images[0];
+  }
+
   next();
 });
 
-// Text search index
-productSchema.index({ name: 'text', description: 'text', tags: 'text', brand: 'text' });
+// Indexes for shared public queries & search
+productSchema.index({ name: 'text', description: 'text', tags: 'text', brand: 'text', category: 'text' });
+productSchema.index({ isDeleted: 1, isAvailable: 1, category: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Product', productSchema);

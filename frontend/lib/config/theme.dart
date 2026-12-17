@@ -25,7 +25,8 @@ class AppTheme {
   static const Color champagneGold = Color(0xFFC9A96E);
   static const Color softGold = Color(0xFFD8C28F);
   static const Color antiqueGold = Color(0xFF9C7A43);
-  
+  static const Color amberGold = Color(0xFFFFC107);
+
   // Rules & Borders
   static const Color platinumBorder = Color(0xFFD7D7D2);
   static const Color glassBorder = Color(0x33FFFFFF);

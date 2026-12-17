@@ -16,11 +16,47 @@ router.post('/', verifyToken, async (req, res) => {
       address,
       paymentMethod,
       couponCode,
-      subtotal,
       shipping = 0,
       tax = 0,
       customerLiveLocation,
     } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'Order items are required' });
+    }
+
+    // 1. Validate Stock, Availability, and Compute Authoritative Server Prices
+    const verifiedItems = [];
+    let serverSubtotal = 0;
+
+    for (const item of items) {
+      const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
+      const product = await Product.findById(item.product);
+      if (!product || product.isDeleted) {
+        return res.status(404).json({ message: `Product ${item.name || ''} is no longer available` });
+      }
+      if (product.isAvailable === false) {
+        return res.status(400).json({ message: `${product.name} is currently unavailable` });
+      }
+      if (product.stock < qty) {
+        return res.status(400).json({ message: `Insufficient stock for ${product.name}. Available: ${product.stock}` });
+      }
+
+      const unitPrice =
+        product.discountedPrice != null && product.discountedPrice >= 0 && product.discountedPrice < product.price
+          ? product.discountedPrice
+          : product.price;
+
+      serverSubtotal += unitPrice * qty;
+      verifiedItems.push({
+        product: product._id,
+        name: product.name,
+        image: product.imageUrl || (product.images && product.images[0]) || item.image || '',
+        price: unitPrice,
+        quantity: qty,
+        variant: item.variant,
+      });
+    }
 
     let couponDiscount = 0;
 
@@ -32,7 +68,7 @@ router.post('/', verifyToken, async (req, res) => {
 
       if (coupon) {
         if (coupon.discountType === 'percentage') {
-          couponDiscount = Math.round((subtotal * coupon.discountValue) / 100);
+          couponDiscount = Math.round((serverSubtotal * coupon.discountValue) / 100);
           if (coupon.maxDiscountAmount) {
             couponDiscount = Math.min(couponDiscount, coupon.maxDiscountAmount);
           }
@@ -46,19 +82,10 @@ router.post('/', verifyToken, async (req, res) => {
       }
     }
 
-    // 1. Validate Stock and Prepare Updates
-    for (const item of items) {
-        const product = await Product.findById(item.product);
-        if (!product) {
-            return res.status(404).json({ message: `Product ${item.name} not found` });
-        }
-        if (product.stock < item.quantity) {
-            return res.status(400).json({ message: `Insufficient stock for ${product.name}. Available: ${product.stock}` });
-        }
-    }
-
-    // 2. Calculate Final Total and Create Order
-    const total = subtotal + shipping + tax - couponDiscount;
+    // 2. Calculate Final Total on Server and Create Order
+    const shippingFee = Math.max(0, Number(shipping) || 0);
+    const taxAmount = Math.max(0, Number(tax) || 0);
+    const total = Math.max(0, serverSubtotal + shippingFee + taxAmount - couponDiscount);
 
     // Generate unique order number explicitly
     const orderNumber = await Order.generateUniqueOrderNumber();
@@ -66,12 +93,12 @@ router.post('/', verifyToken, async (req, res) => {
     const order = new Order({
       userId: req.userId,
       orderNumber,
-      items,
+      items: verifiedItems,
       address,
       paymentMethod,
-      subtotal,
-      shipping,
-      tax,
+      subtotal: serverSubtotal,
+      shipping: shippingFee,
+      tax: taxAmount,
       couponCode,
       couponDiscount,
       total,

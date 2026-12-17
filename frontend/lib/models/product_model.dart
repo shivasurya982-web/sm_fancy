@@ -12,8 +12,12 @@ class ProductModel {
   final double price;
   final String description;
   final double discount;
+  final double? discountedPrice;
   final String brand;
   final int stock;
+  final bool isAvailable;
+  final bool isDeleted;
+  final String? label;
 
   // Rating & Reviews
   final double averageRating;
@@ -44,8 +48,12 @@ class ProductModel {
     required this.price,
     required this.description,
     this.discount = 0,
+    this.discountedPrice,
     this.brand = '',
     this.stock = 0,
+    this.isAvailable = true,
+    this.isDeleted = false,
+    this.label,
     this.averageRating = 5.0,
     this.numReviews = 0,
     this.metalType,
@@ -66,20 +74,26 @@ class ProductModel {
   factory ProductModel.fromJson(Map<String, dynamic> json) {
     List<String> imagesList = [];
     if (json['images'] != null) {
-      imagesList = List<String>.from(json['images']).map(normalizeAssetPath).toList();
+      imagesList = List<String>.from(json['images']).map(normalizeAssetPath).where((u) => u.isNotEmpty).toList();
     }
+    final primaryImg = normalizeAssetPath(json['imageUrl']?.toString() ?? json['image']?.toString() ?? '');
+    final resolvedImg = primaryImg.isNotEmpty ? primaryImg : (imagesList.isNotEmpty ? imagesList.first : '');
 
     return ProductModel(
       id: json['_id']?.toString() ?? json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
-      image: normalizeAssetPath(json['imageUrl']?.toString() ?? json['image']?.toString() ?? ''),
+      image: resolvedImg,
       images: imagesList,
       category: json['category']?.toString() ?? 'Other',
       price: (json['price'] as num?)?.toDouble() ?? 0.0,
       description: json['description']?.toString() ?? '',
       discount: (json['discount'] as num?)?.toDouble() ?? 0.0,
+      discountedPrice: (json['discountedPrice'] as num?)?.toDouble(),
       brand: json['brand']?.toString() ?? '',
       stock: (json['stock'] as num?)?.toInt() ?? 0,
+      isAvailable: json['isAvailable'] ?? true,
+      isDeleted: json['isDeleted'] ?? false,
+      label: json['label']?.toString(),
       averageRating: (json['averageRating'] as num?)?.toDouble() ?? 5.0,
       numReviews: (json['numReviews'] as num?)?.toInt() ?? 0,
       metalType: json['metalType'],
@@ -108,8 +122,12 @@ class ProductModel {
       'price': price,
       'description': description,
       'discount': discount,
+      'discountedPrice': discountedPrice,
       'brand': brand,
       'stock': stock,
+      'isAvailable': isAvailable,
+      'isDeleted': isDeleted,
+      'label': label,
       'averageRating': averageRating,
       'numReviews': numReviews,
       'metalType': metalType,
@@ -127,4 +145,16 @@ class ProductModel {
       'isFlashSale': isFlashSale,
     };
   }
+
+  double get effectivePrice {
+    if (discountedPrice != null && discountedPrice! > 0 && discountedPrice! < price) {
+      return discountedPrice!;
+    }
+    if (discount > 0 && price > 0) {
+      return (price * (1 - discount / 100)).roundToDouble();
+    }
+    return price;
+  }
+
+  bool get isPurchaseable => !isDeleted && isAvailable && stock > 0;
 }

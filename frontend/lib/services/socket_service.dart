@@ -4,16 +4,20 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:fluttertoast/fluttertoast.dart';
 import '../config/theme.dart';
 import 'api_service.dart';
+import 'category_service.dart';
 import 'notification_service.dart';
+import 'product_service.dart';
 
 import 'local_notification_service.dart';
 
 class SocketService {
   static io.Socket? socket;
   static final StreamController<dynamic> _chatMessages = StreamController<dynamic>.broadcast();
+  static final StreamController<void> _productsUpdated = StreamController<void>.broadcast();
   static final Set<String> _pendingRooms = <String>{};
 
   static Stream<dynamic> get chatMessages => _chatMessages.stream;
+  static Stream<void> get productsUpdatedStream => _productsUpdated.stream;
 
   static void connect(String userId) {
     socket?.disconnect();
@@ -51,6 +55,13 @@ class SocketService {
 
     socket!.on('message_deleted', (data) {
       _chatMessages.add({'event': 'deleted', 'data': data});
+    });
+
+    // Live shared-catalog invalidation when website or admin updates products/categories
+    socket!.on('products_updated', (_) {
+      ProductService.invalidateCache();
+      CategoryService.invalidateCache();
+      _productsUpdated.add(null);
     });
 
     // Listen for new notifications
