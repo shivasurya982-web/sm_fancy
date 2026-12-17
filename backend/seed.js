@@ -9,17 +9,28 @@ const seedData = async () => {
     // 1. Seed Users
     const adminCount = await User.countDocuments({ role: 'admin' });
     let adminUser;
+    const adminPassword = process.env.ADMIN_PASSWORD || 'admin123';
+    const adminEmail = process.env.ADMIN_EMAIL || 'admin@fancyworld.com';
+
     if (adminCount === 0) {
       adminUser = new User({
         name: 'Maison Admin',
-        email: 'admin@fancyworld.com',
-        password: 'admin123',
+        email: adminEmail,
+        password: adminPassword,
         role: 'admin',
       });
       await adminUser.save();
-      console.log('✅ Admin Account Recovered: admin@fancyworld.com / admin123');
+      console.log(`✅ Admin Account Recovered: ${adminEmail} / ${adminPassword}`);
     } else {
       adminUser = await User.findOne({ role: 'admin' });
+      if (adminUser) {
+        const isMatch = await adminUser.comparePassword(adminPassword);
+        if (!isMatch) {
+          adminUser.password = adminPassword;
+          await adminUser.save();
+          console.log(`✅ Admin password reset to match seed/env: ${adminPassword}`);
+        }
+      }
     }
 
     const customerCount = await User.countDocuments({ role: 'user' });
